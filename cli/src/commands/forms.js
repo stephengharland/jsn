@@ -202,7 +202,8 @@ export function formsCmd(wrap) {
             if (kept.length) throw errUsage(`${kept.map(row => row.element).join(', ')} ${kept.length > 1 ? 'carry' : 'carries'} a filter or sort order that --lists cannot set, so replacing would drop it. Change it in Form Layout. No related lists were written.`);
             await previewOrWrite(app, argv, {
               plan: { table, view: view.title || view.name || view.sys_id, view_sys_id: view.sys_id, before: container ? old.map(row => row.element) : null, after: names,
-                creates: container ? [] : ['sys_ui_related_list'] },
+                creates: container ? [] : ['sys_ui_related_list'],
+                ...(container ? {} : { note: `${table} has no related list layout of its own in this view, so it now shows an inherited or default-view one. Writing creates one with only these lists.` }) },
               what: `${table}'s related lists`,
               rerun: ['jsn', 'forms', 'set-related', table, '--view', argv.view, '--lists', names.join(','), '--yes'],
               show: `jsn forms show ${table} --view "${argv.view}"`,

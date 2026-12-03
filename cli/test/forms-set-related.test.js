@@ -21,10 +21,10 @@ const dictionary = [
 ];
 
 // container: the incident Default view sys_ui_related_list, or null; entries: its rows; dropWrites leaves the table unchanged.
-function fakeApp({ container = 'C1', entries = ['incident.parent_incident', 'task_sla.task'], filter = '', dropWrites = false } = {}) {
+function fakeApp({ container = 'C1', entries = ['incident.parent_incident', 'task_sla.task'], filter = '', orderBy = '', hide = false, dropWrites = false } = {}) {
   const calls = [];
   const writes = [];
-  let rows = entries.map((related_list, position) => ({ sys_id: `e${position}`, list_id: container, related_list, position: String(position), filter: position === 0 ? filter : '' }));
+  let rows = entries.map((related_list, position) => ({ sys_id: `e${position}`, list_id: container, related_list, position: String(position), filter: position === 0 ? filter : '', order_by: position === 0 ? orderBy : '' }));
   const app = makeApp({ sdk: {
     listStrict: async (table, params) => {
       const query = params.get('sysparm_query');
@@ -37,7 +37,7 @@ function fakeApp({ container = 'C1', entries = ['incident.parent_incident', 'tas
       }
       if (table === 'sys_relationship') return query === `sys_idIN${REL}` ? [{ sys_id: REL, name: 'Sibling incidents', basic_apply_to: 'incident' }] : [];
       if (table === 'sys_ui_related_list') return container && query === 'name=incident^view=Default view^sys_userISEMPTY' ? [{ sys_id: container, sys_scope: 'global' }] : [];
-      if (table === 'sys_ui_related_list_entry') return rows.filter(r => query === `list_id=${r.list_id}^ORDERBYposition`);
+      if (table === 'sys_ui_related_list_entry') return rows.filter(r => query === `list_id=${r.list_id}^ORDERBYposition`).map(({ filter: f, ...r }) => hide ? r : { ...r, filter: f });
       return [];
     },
     create: async (table, body) => {
@@ -82,6 +82,7 @@ describe('forms set-related', () => {
   it('creates the view\'s sys_ui_related_list first when the form has none', async () => {
     const { app, writes } = fakeApp({ container: null, entries: [] });
     await handler({ app, table: 'incident', lists: 'incident.parent_incident', view: 'Default view', yes: true });
+    assert.match(app.lastOk.data.note ?? '', /no related list layout of its own/);
     assert.deepEqual(writes, [
       ['create', 'sys_ui_related_list', { name: 'incident', view: 'Default view' }],
       ['create', 'sys_ui_related_list_entry', { list_id: 'C2', related_list: 'incident.parent_incident', position: 0 }],
@@ -94,7 +95,11 @@ describe('forms set-related', () => {
     await assert.rejects(handler({ app, table: 'incident', lists: 'sys_user_grmember.user,task_sla.nosuch,REL:dddddddddddddddddddddddddddddddd', view: 'Default view', yes: true }),
       /sys_user_grmember\.user, task_sla\.nosuch, REL:d{32}.*No related lists were written/s);
     await assert.rejects(handler({ app, table: 'incident', lists: 'task_sla.task,task_sla.task', view: 'Default view', yes: true }), /more than once/);
-    await assert.rejects(handler({ app: fakeApp({ filter: 'active=true' }).app, table: 'incident', lists: 'task_sla.task', view: 'Default view', yes: true }), /filter/);
+    for (const options of [{ filter: 'active=true' }, { orderBy: 'number' }, { hide: true }]) {
+      const kept = fakeApp(options);
+      await assert.rejects(handler({ app: kept.app, table: 'incident', lists: 'task_sla.task', view: 'Default view', yes: true }), /filter or sort order/);
+      assert.deepEqual(kept.writes, []);
+    }
     assert.deepEqual(writes, []);
     calls.length = 0;
     await assert.rejects(handler({ app, table: 'incident', lists: 'task_sla.task^ORactive=true', view: 'Default view', yes: true }), /not a related list name/);

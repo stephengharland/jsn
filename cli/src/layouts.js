@@ -211,6 +211,8 @@ export async function checkRelatedLists(sdk, table, names) {
 export async function readRelatedEntries(sdk, listId) {
   const rows = await read(sdk, 'sys_ui_related_list_entry', `list_id=${listId}^ORDERBYposition`, 'sys_id,related_list,position,filter,order_by');
   if (rows.length > CAP) throw errUsage(`sys_ui_related_list_entry has more than ${CAP} rows for this layout; refusing to replace it.`);
+  // A filter or sort order the reply leaves out may still be there, so it is not taken as absent.
+  if (rows.some(row => !Object.hasOwn(row, 'filter') || !Object.hasOwn(row, 'order_by'))) throw errUsage('This account cannot read the related lists\' filter or sort order, so replacing them could drop one. No related lists were written.');
   return rows.map(row => ({ sys_id: raw(row.sys_id), element: raw(row.related_list), type: '', sys_ui_formatter: '', position: Number(raw(row.position)) || 0,
     filter: raw(row.filter), order_by: raw(row.order_by) })).sort((a, b) => a.position - b.position);
 }
