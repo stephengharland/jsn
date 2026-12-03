@@ -20,8 +20,10 @@ async function resolveAcl(sdk, identifier, operation) {
   if (rows.length > 1) throw errUsageHint(`More than one ACL matches ${identifier}${operation ? ` for ${operation}` : ''}. Nothing was written.`,
     operation ? 'Give the ACL sys_id instead.' : 'Give --operation (read, write, create, delete ...) or the ACL sys_id.');
   const [row] = rows;
-  if (isSysId(identifier) && unwrapSysId(row) !== identifier) throw malformed('sys_security_acl', 'the reply is a different ACL');
-  return { sys_id: unwrapSysId(row), name: shown(row.name), operation: shown(row.operation), type: shown(row.type) };
+  const found = { sys_id: unwrapSysId(row), name: shown(row.name), operation: shown(row.operation), type: shown(row.type) };
+  if (isSysId(identifier) ? found.sys_id !== identifier : raw(row.name) !== identifier) throw malformed('sys_security_acl', 'the reply is a different ACL');
+  if (operation && found.operation !== operation) throw errUsage(`ACL ${identifier} is the ${found.operation} ACL ${found.name}, not ${operation}. Nothing was written.`);
+  return found;
 }
 
 async function resolveRole(sdk, identifier) {
@@ -45,8 +47,9 @@ export async function changeAclRole(sdk, { action, acl, role, operation, allowNo
   // Every identifier is checked before the first request.
   for (const value of [acl, role]) {
     if (typeof value !== 'string' || !value.trim()) throw errUsage(`acls ${action} needs the ACL (name or sys_id) and the role (name or sys_id). Nothing was written.`);
-    assertSafeExactMatch(value);
   }
+  if (acl.includes('*')) throw errUsageHint(`Wildcard ACL names such as ${acl} cannot be matched exactly. Nothing was written.`, 'Give the ACL sys_id; jsn acls list finds it.');
+  for (const value of [acl, role]) assertSafeExactMatch(value);
   if (operation !== undefined) assertSafeExactMatch(operation);
   const adding = action === ADD;
   const target = await resolveAcl(sdk, acl, operation);

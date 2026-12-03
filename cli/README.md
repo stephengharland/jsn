@@ -82,7 +82,7 @@ jsn acls remove-role <acl sys_id> x_acme.writer --yes
 `add-role` writes the `sys_security_acl_role` row that puts a role on an ACL's
 Requires role list, and `remove-role` deletes it; `jsn acls show` lists the
 roles. ACL names repeat across operations, so a name needs `--operation` when it
-matches more than one ACL. The preview shows the ACL's roles now. Removing the
+matches more than one ACL, and a wildcard name (`incident.*`) needs the sys_id. The preview shows the ACL's roles now. Removing the
 last role is refused unless `--allow-no-roles`, since an ACL with no role listed
 passes its role check for every user. Both exit nonzero unless the read-back agrees.
 

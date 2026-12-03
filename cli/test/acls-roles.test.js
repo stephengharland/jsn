@@ -92,6 +92,8 @@ describe('acls add-role and remove-role', () => {
     await assert.rejects(handler('add-role')({ app, acl: ACL, role: 'x_app.writer', yes: true }), /already requires x_app\.writer/);
     await assert.rejects(handler('remove-role')({ app, acl: ACL, role: 'x_app.reader', yes: true }), /does not require x_app\.reader/);
     await assert.rejects(handler('add-role')({ app, acl: 'x_app_case', role: 'x_app.reader', yes: true }), /More than one ACL.*--operation/s);
+    await assert.rejects(handler('add-role')({ app, acl: ACL_WRITE, role: 'x_app.reader', operation: 'read', yes: true }), /write ACL x_app_case, not read/);
+    await assert.rejects(handler('add-role')({ app, acl: 'incident.*', role: 'x_app.reader', yes: true }), /Wildcard ACL names/);
     assert.deepEqual(writes, []);
     calls.length = 0;
     await assert.rejects(handler('add-role')({ app, acl: 'x_app_case', role: 'x^ORname=admin', yes: true }));
