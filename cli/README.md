@@ -219,6 +219,20 @@ ones are deleted only when every insert landed (a failed insert takes the new
 rows out again), then the layout is read back; anything short of the order
 asked for exits 1.
 
+```sh
+jsn forms set-related incident --lists "task_sla.task,incident.parent_incident"        # preview
+jsn forms set-related incident --view ess --lists "task_sla.task,REL:<sys_id>" --yes
+```
+
+`forms set-related` replaces a form's related lists for a view, in order. A
+related list is `<table>.<reference field>` (`task_sla.task`) or
+`REL:<sys_relationship sys_id>`; each must point at the form's table or one it
+extends before anything is written, and `jsn forms show` lists the ones
+available. An existing entry with a filter or sort order is refused, since
+`--lists` cannot keep it. It writes the same way as `forms set`: preview unless
+`--yes`, new rows before old ones are deleted, the view's `sys_ui_related_list`
+created when it has none, and a read-back that exits 1 unless the order matches.
+
 ## Record version history
 
 ```sh

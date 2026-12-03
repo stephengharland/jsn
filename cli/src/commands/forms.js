@@ -2,7 +2,7 @@ import { getStringField, interactiveList, lookaheadLimit, cutList } from '../hel
 import { deferredFamilyDefinition } from '../command-families.js';
 
 import { createRecordMetadataReader } from '../metadata/records.js';
-import { FORM_ELEMENT_TYPES, SPLITS, checkNames, layoutTable, parseFields, previewOrWrite, readElements, readOwn, replaceElements, resolveView, single } from '../layouts.js';
+import { FORM_ELEMENT_TYPES, SPLITS, checkNames, checkRelatedLists, layoutTable, parseFields, parseRelatedLists, previewOrWrite, readElements, readOwn, readRelatedEntries, replaceElements, resolveView, single } from '../layouts.js';
 import { rawFieldValue as raw } from '../query-parse.js';
 import { guardScope } from './_generic.js';
 import { errUsage } from '../errors.js';
@@ -173,6 +173,50 @@ export function formsCmd(wrap) {
               },
             });
           }),
+        })
+        .command({
+          command: 'set-related <table>',
+          describe: "Replace a form's related lists for a view (preview unless --yes)",
+          builder: (y) => y
+            .positional('table', { describe: 'Table name (e.g. incident)', type: 'string' })
+            .option('lists', { type: 'string', demandOption: true, describe: 'Comma-separated, in order: <table>.<reference field> (task_sla.task) or REL:<sys_relationship sys_id>' })
+            .option('view', { type: 'string', default: 'Default view', describe: 'View name, title or sys_id' })
+            .option('yes', { type: 'boolean', default: false, describe: 'Write the related lists; without it, preview only' })
+            .epilogue([
+              'Writes sys_ui_related_list_entry rows (and the view\'s sys_ui_related_list when the form has none). Needs a write-enabled profile and the capture context any customization write needs.',
+              'Each <table>.<field> must be a reference to this table or one it extends, and each REL: a relationship that applies to it, before anything is written. An entry with a filter or sort order is refused, since --lists cannot keep it.',
+              'The new rows go in first and the old ones are deleted only when every insert landed; the list is read back, and anything short of the order asked for exits 1.',
+              'Example: jsn forms set-related incident --lists "task_sla.task,incident.parent_incident" --yes',
+            ].join('\n')),
+          handler: wrap(async (argv, app) => {
+            app.requireInstance();
+            const table = layoutTable(argv.table);
+            const names = parseRelatedLists(argv.lists);
+            await checkRelatedLists(app.sdk, table, names);
+            const view = await resolveView(app.sdk, argv.view);
+            const container = single(await readOwn(app.sdk, 'sys_ui_related_list', `name=${table}^view=${view.sys_id}^sys_userISEMPTY`, 'sys_ui_related_list'), `${table} related list layouts for this view`);
+            if (container) await guardScope(app.sdk, container);
+            const listId = container ? raw(container.sys_id) : '';
+            const old = container ? await readRelatedEntries(app.sdk, listId) : [];
+            const kept = old.filter(row => row.filter || row.order_by);
+            if (kept.length) throw errUsage(`${kept.map(row => row.element).join(', ')} ${kept.length > 1 ? 'carry' : 'carries'} a filter or sort order that --lists cannot set, so replacing would drop it. Change it in Form Layout. No related lists were written.`);
+            await previewOrWrite(app, argv, {
+              plan: { table, view: view.title || view.name || view.sys_id, view_sys_id: view.sys_id, before: container ? old.map(row => row.element) : null, after: names,
+                creates: container ? [] : ['sys_ui_related_list'] },
+              what: `${table}'s related lists`,
+              rerun: ['jsn', 'forms', 'set-related', table, '--view', argv.view, '--lists', names.join(','), '--yes'],
+              show: `jsn forms show ${table} --view "${argv.view}"`,
+              write: async (created) => {
+                let parent = listId;
+                if (!container) {
+                  parent = raw((await app.sdk.create('sys_ui_related_list', { name: table, view: view.sys_id }))?.sys_id);
+                  if (!parent) throw new Error('The new sys_ui_related_list came back without a sys_id; no entries were written.');
+                  created.push({ table: 'sys_ui_related_list', sys_id: parent });
+                }
+                return replaceElements(app.sdk, { table: 'sys_ui_related_list_entry', parentField: 'list_id', parentId: parent, old, rows: names.map(element => ({ element })), field: 'related_list' });
+              },
+            });
+          }),
         });
     },
     handler: () => {
@@ -182,6 +226,7 @@ export function formsCmd(wrap) {
       console.log('  list [table]         List form views (shows table — view name)');
       console.log('  show <table>          Show form layout for a table');
       console.log('  set <table>           Replace one form section\'s fields for a view');
+      console.log('  set-related <table>   Replace a form\'s related lists for a view');
       console.log('');
       console.log('Run "jsn forms <command> --help" for details.');
     },

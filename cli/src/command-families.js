@@ -575,7 +575,8 @@ const deferredFamilies = {
     },
     capabilities: {
       // Layout rows are sys_metadata and captured through their section or list, so the customization default applies.
-      mutationSubcommands: ["set"],
+      mutationSubcommands: ["set", "set-related"],
+      operations: { "set-related": "update" },
     },
     module: "./commands/forms.js", exportName: "formsCmd",
   },

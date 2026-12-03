@@ -104,12 +104,12 @@ export async function checkNames(sdk, table, names, { form = false } = {}) {
 }
 
 /** One layout's element rows in order, refused when the read is capped. */
-export async function readElements(sdk, table, parentField, parentId) {
-  const rows = await read(sdk, table, `${parentField}=${parentId}^ORDERBYposition`, 'sys_id,element,type,sys_ui_formatter,position');
+export async function readElements(sdk, table, parentField, parentId, field = 'element') {
+  const rows = await read(sdk, table, `${parentField}=${parentId}^ORDERBYposition`, `sys_id,${field},type,sys_ui_formatter,position`);
   if (rows.length > CAP) throw errUsage(`${table} has more than ${CAP} rows for this layout; refusing to replace it.`);
   return rows.map(row => ({
     sys_id: raw(row.sys_id),
-    element: raw(row.element),
+    element: raw(row[field]),
     type: raw(row.type),
     sys_ui_formatter: raw(row.sys_ui_formatter),
     position: Number(raw(row.position)) || 0,
@@ -120,13 +120,14 @@ export async function readElements(sdk, table, parentField, parentId) {
  * Insert the new rows, delete the old ones only when every insert landed (else
  * take the inserted ones out again), then read the layout back. Anything short of the exact order asked for exits 1.
  */
-export async function replaceElements(sdk, { table, parentField, parentId, old, rows }) {
+export async function replaceElements(sdk, { table, parentField, parentId, old, rows, field = 'element' }) {
   const inserted = [];
   const deleted = [];
   const failed = [];
   for (const [position, row] of rows.entries()) {
     try {
-      const sysId = raw((await sdk.create(table, { [parentField]: parentId, ...row, position }))?.sys_id);
+      const body = field === 'element' ? { [parentField]: parentId, ...row, position } : { [parentField]: parentId, [field]: row.element, position };
+      const sysId = raw((await sdk.create(table, body))?.sys_id);
       if (!sysId) throw new Error('the created row came back without a sys_id');
       inserted.push({ sys_id: sysId, element: row.element });
     } catch (error) { failed.push({ element: row.element, error: error.message || String(error) }); break; }
@@ -148,7 +149,7 @@ export async function replaceElements(sdk, { table, parentField, parentId, old, 
   let readbackRows = null;
   let verificationError;
   try {
-    readbackRows = await readElements(sdk, table, parentField, parentId);
+    readbackRows = await readElements(sdk, table, parentField, parentId, field);
     readback = readbackRows.map(row => row.element);
   } catch (error) { verificationError = error.message || String(error); }
   const matches = Array.isArray(readbackRows) && readbackRows.length === rows.length && readbackRows.every((got, i) => {
@@ -160,6 +161,58 @@ export async function replaceElements(sdk, { table, parentField, parentId, old, 
   const verified = !failed.length && matches;
   if (!verified) process.exitCode = 1;
   return { inserted, deleted, ...(rolledBack.length ? { rolled_back: rolledBack } : {}), failed, readback, verified, ...(verificationError ? { verification_error: verificationError } : {}) };
+}
+
+// A related list is <table>.<reference field> (task_sla.task) or REL:<sys_relationship sys_id>, as sys_ui_related_list_entry stores it.
+const RELATED = /^(?:[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*|REL:[0-9a-f]{32})$/;
+
+export function parseRelatedLists(value) {
+  const names = String(value ?? '').split(',').map(name => name.trim()).filter(Boolean);
+  if (!names.length) throw errUsage('--lists takes a comma-separated list of related lists. No related lists were written.');
+  const bad = names.filter(name => !RELATED.test(name));
+  if (bad.length) throw errUsageHint(`${bad.join(', ')}: not a related list name. No related lists were written.`, 'A related list is <table>.<reference field>, for example task_sla.task, or REL:<sys_relationship sys_id>.');
+  const repeated = names.filter((name, index) => names.indexOf(name) !== index);
+  if (repeated.length) throw errUsage(`${[...new Set(repeated)].join(', ')} appears more than once in --lists. No related lists were written.`);
+  return names;
+}
+
+/**
+ * Each <table>.<field> must be a reference, on that table or one it extends, to
+ * the form's table or one it extends; each REL: an existing relationship whose
+ * basic Applies to table is one of those (or empty, for an advanced one). Unknown ones are refused together.
+ */
+export async function checkRelatedLists(sdk, table, names) {
+  const formTables = (await loadHierarchy(sdk, table)).map(node => node.name);
+  const unknown = [];
+  for (const name of names.filter(n => !n.startsWith('REL:'))) {
+    const [listTable, field] = name.split('.');
+    let chain;
+    try { chain = (await loadHierarchy(sdk, listTable)).map(node => node.name); }
+    catch (error) { if (error.code !== 'usage_error') throw error; unknown.push(name); continue; }
+    const rows = await read(sdk, 'sys_dictionary', `nameIN${chain.join(',')}^element=${field}`, 'name,element,reference');
+    const row = chain.map(t => rows.find(r => raw(r.name) === t && raw(r.element) === field)).find(Boolean);
+    if (!row || !formTables.includes(raw(row.reference))) unknown.push(name);
+  }
+  const relationships = names.filter(n => n.startsWith('REL:'));
+  if (relationships.length) {
+    const rows = await read(sdk, 'sys_relationship', `sys_idIN${relationships.map(n => n.slice(4)).join(',')}`, 'sys_id,name,basic_apply_to');
+    for (const name of relationships) {
+      const row = rows.find(r => raw(r.sys_id) === name.slice(4));
+      if (!row || (raw(row.basic_apply_to) && !formTables.includes(raw(row.basic_apply_to)))) unknown.push(name);
+    }
+  }
+  if (unknown.length) {
+    throw errUsageHint(`Not a related list ${table}'s form can show: ${names.filter(n => unknown.includes(n)).join(', ')}. No related lists were written.`,
+      `jsn forms show ${table} lists the related lists configured and available for it.`);
+  }
+}
+
+/** A related list layout's entries in order, with the filter and sort order --lists cannot set. */
+export async function readRelatedEntries(sdk, listId) {
+  const rows = await read(sdk, 'sys_ui_related_list_entry', `list_id=${listId}^ORDERBYposition`, 'sys_id,related_list,position,filter,order_by');
+  if (rows.length > CAP) throw errUsage(`sys_ui_related_list_entry has more than ${CAP} rows for this layout; refusing to replace it.`);
+  return rows.map(row => ({ sys_id: raw(row.sys_id), element: raw(row.related_list), type: '', sys_ui_formatter: '', position: Number(raw(row.position)) || 0,
+    filter: raw(row.filter), order_by: raw(row.order_by) })).sort((a, b) => a.position - b.position);
 }
 
 export async function readOwn(sdk, table, query, what) {
