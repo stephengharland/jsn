@@ -4,5 +4,7 @@
 export { patternsNouns } from './patterns.js';
 export { operationsNouns } from './operations.js';
 export { classifiersNouns } from './classifiers.js';
+export { patternsResultsNouns } from './patterns-results.js';
 export { portprobesNouns } from './portprobes.js';
 export { functionsNouns } from './functions.js';
+export { runsNouns } from './runs.js';
