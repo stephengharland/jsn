@@ -288,6 +288,8 @@ const deferredFamilies = {
       queryTable: "cmdb_ci",
       mutationContext: "operational",
       mutationSubcommands: ["reconcile"],
+      mutationWriteFlags: { reconcile: ["yes"] },
+      mcpUnavailableSubcommands: ["identify", "reconcile"],
     },
     module: "./commands/cmdb.js", exportName: "cmdbCmd",
   },

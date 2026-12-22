@@ -2,13 +2,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
+import http from 'node:http';
+import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createYamlWorkflowMock, failure, json, IDS } from './helpers/yaml-workflow-mock.js';
 import { quoteShellArg } from '../src/helpers.js';
+import { isMutationCommand } from '../src/mutations.js';
+import { yargs } from '../src/cli-adapter.js';
+import { cmdbCmd } from '../src/commands/cmdb.js';
 
 const yaml = createRequire(new URL('../package.json', import.meta.url))('js-yaml');
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
@@ -444,7 +448,7 @@ test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-
         .map(row => Object.fromEntries(Object.entries(row).filter(([name]) => name !== omittedSourceColumn)));
       return json({ result: rows }, { headers: { 'X-Total-Count': String(rows.length) } });
     }
-    if (reply && req.method === 'POST' && req.pathname.startsWith('/api/now/identifyreconcile')) return json({ result: { items: reply, relations: [] } });
+    if (reply && req.method === 'POST' && req.pathname.startsWith('/api/now/identifyreconcile')) return json({ result: Array.isArray(reply) ? { items: reply, relations: [] } : reply });
     if (req.method === 'POST' && req.pathname === '/api/now/identifyreconcile/query') {
       const payload = req.json();
       return json({ result: { items: payload.items.map(item => ({ className: item.className, operation: 'insert', sysId: '9'.repeat(32) })), relations: [] } });
@@ -452,7 +456,13 @@ test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-
     if (req.method === 'POST' && req.pathname === '/api/now/identifyreconcile') return failure(500, 'write endpoint must not be called');
     return undefined;
   };
-  mock = await createYamlWorkflowMock(t, { route });
+  // A refusal ends the process, so refused runs go to a child whose read-only profile points at a server that counts what arrives.
+  let arrived = 0;
+  const server = http.createServer((request, response) => { arrived++; response.writeHead(500).end(); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const profile = { instance_url: 'https://fixture.invalid', auth_method: 'basic', username: 'fixture', skip_confirmations: true, read_only: false };
+  mock = await createYamlWorkflowMock(t, { route, profiles: { fixture: profile, locked: { ...profile, instance_url: `http://127.0.0.1:${server.address().port}`, read_only: true } } });
   // YAML: .github/scripts/acceptance/yaml-demo/10-mid-ecc-discovery-ire/scenario.yaml
   const context = await mock.run(['scopes', 'current']);
   assert.equal(context.exit, 0, context.stderr);
@@ -474,6 +484,18 @@ test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-
   assert.equal(query.length, 1);
   assert.deepEqual(query[0].json(), payload);
   assert.equal(mock.writes().filter(req => req.pathname !== '/api/now/identifyreconcile/query').length, 0, 'IRE preview writes no records');
+  // The preview is a read, so a read-only profile runs it; either flag that would write is refused before any request.
+  const posted = mock.writes().length;
+  const lockedPreview = await mock.run(['cmdb', 'reconcile', payloadPath], { profile: 'locked' });
+  assert.equal(lockedPreview.exit, 0, lockedPreview.stdout + lockedPreview.stderr);
+  assert.deepEqual([lockedPreview.envelope.data.dry_run, lockedPreview.envelope.data.written], [true, false]);
+  assert.deepEqual(mock.writes().slice(posted).map(req => req.pathname), ['/api/now/identifyreconcile/query']);
+  assert.deepEqual([{}, { yes: false }, { source: 'ServiceNow' }, { yes: true }, { force: true }, { yes: false, force: true }].map(flags => isMutationCommand({ _: ['cmdb', 'reconcile'], ...flags })), [false, false, false, true, true, true]);
+  for (const flags of [['--yes'], ['--no-yes', '--force']]) {
+    const refused = await new Promise(resolve => execFile(process.execPath, [path.join(REPO, 'cli/bin/jsn.js'), '--profile', 'locked', 'cmdb', 'reconcile', payloadPath, ...flags, '--json'], { timeout: 20000 }, (error, stdout) => resolve({ exit: error?.code, stdout })));
+    assert.deepEqual([refused.exit, JSON.parse(refused.stdout).code], [1, 'read_only'], flags.join(' '));
+  }
+  assert.equal(arrived, 0, 'a refused reconcile sends nothing');
 
   // A probe answer: piped with no format option the reply gives its size and the command that saves it; a named format, --full, --get and --out keep all of it.
   {
@@ -701,6 +723,100 @@ test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-
   assert.equal(written.exit, 0, written.stdout + written.stderr);
   assert.deepEqual([written.envelope.data.items[0].held_back, 'fields' in written.envelope.data.items[0]], [['os'], false]);
   assert.equal(mock.requests.slice(beforeWrite).filter(req => /cmdb/.test(req.pathname)).length, 0);
+
+  // Why each item matched: the engine's identifier entry and every attempt, in its order, for items and related items.
+  const ENTRY = '4'.repeat(32), attempt = (attemptResult, attributes, searchOnTable, identifierName = 'Hardware Rule') => ({ attemptResult, identifierName, attributes, hybridEntryCiAttributes: [], searchOnTable });
+  const attemptPayload = { items: [
+    { className: 'cmdb_ci_linux_server', values: { name: 'web1' }, lookup: [{ className: 'cmdb_serial_number', values: { serial_number: 'SN-0001' } }] },
+    { className: 'cmdb_ci_server', values: { name: 'new1' } },
+    { className: 'cmdb_ci_server', values: { name: 'old1' } },
+  ], relations: [{ parent: 0, child: 1, type: 'Depends on::Used by' }] };
+  const attemptPath = path.join(mock.directory, 'reconcile-attempts.json');
+  fs.writeFileSync(attemptPath, JSON.stringify(attemptPayload));
+  const lookup = { className: 'cmdb_serial_number', operation: 'INSERT', inputIndices: [{ mainIndex: 0, subIndex: 0 }], errorCount: 0, errors: [] };
+  reply = {
+    items: [
+      { className: 'cmdb_ci_linux_server', operation: 'UPDATE', sysId: DB, inputIndices: [0], identifierEntrySysId: ENTRY, maskedAttributes: ['os', 'ram'], relatedItems: [lookup, { className: 'cmdb_ci_network_adapter', inputIndices: [{ mainIndex: 0, subIndex: 1 }], markers: [], mergedPayloadIds: [] }],
+        identificationAttempts: [attempt('SKIPPED', ['serial_number', 'serial_number_type'], 'cmdb_serial_number'), attempt('MATCHED', ['name'], ['cmdb_ci_hardware'])] },
+      { className: 'cmdb_ci_server', operation: 'INSERT', sysId: 'Unknown', inputIndices: [1], identifierEntrySysId: 'Unknown',
+        identificationAttempts: [{ info: 'sys_object_source NO_MATCH', attemptResult: 'NO_MATCH', identifierName: '', attributes: [], hybridEntryCiAttributes: [] }, attempt('MULTI_MATCH', ['name'], 'cmdb_ci_hardware')] },
+      { className: 'cmdb_ci_server', operation: 'UPDATE', sysId: WEB, inputIndices: [2] },
+    ],
+    relations: [{ className: 'cmdb_rel_ci', operation: 'INSERT', inputIndices: [0] }],
+  };
+  const explained = await mock.run(['cmdb', 'reconcile', attemptPath]);
+  assert.equal(explained.exit, 0, explained.stdout + explained.stderr);
+  const [matched, unmatched, silent] = explained.envelope.data.items;
+  assert.deepEqual([matched.identifier_entry, matched.attempts], [ENTRY, [
+    { rule: 'Hardware Rule', attributes: ['serial_number', 'serial_number_type'], hybrid_attributes: [], table: 'cmdb_serial_number', result: 'SKIPPED', info: null },
+    { rule: 'Hardware Rule', attributes: ['name'], hybrid_attributes: [], table: 'cmdb_ci_hardware', result: 'MATCHED', info: null },
+  ]]);
+  assert.deepEqual(matched.related_items.map(item => [item.kind, item.className, item.operation, item.sys_id, item.attempts]), [['related_item', 'cmdb_serial_number', 'INSERT', null, null], ['related_item', 'cmdb_ci_network_adapter', 'UNKNOWN', null, null]]);
+  assert.deepEqual([unmatched.identifier_entry, unmatched.attempts[0]], ['Unknown', { rule: null, attributes: [], hybrid_attributes: [], table: null, result: 'NO_MATCH', info: 'sys_object_source NO_MATCH' }]);
+  assert.deepEqual([silent.identifier_entry, silent.attempts], [null, null], 'a reply that says nothing about identification is not an empty list of attempts');
+
+  const why = (await mock.run(['cmdb', 'reconcile', attemptPath, '--styled'])).stdout;
+  assert.match(why, new RegExp(`web1" — UPDATE \\[${DB}\\] \\(OK\\)\\n +Matched entry: Hardware Rule by name on cmdb_ci_hardware \\[${ENTRY}\\]\\n +Attempt 1: Hardware Rule by serial_number, serial_number_type on cmdb_serial_number: SKIPPED[^\\n]*\\n +Attempt 2: Hardware Rule by name on cmdb_ci_hardware: MATCHED\\n`));
+  assert.match(why, /Related item: cmdb_serial_number[^\n]* — INSERT \(OK\)\n +Related item: cmdb_ci_network_adapter[^\n]* — operation not reported\n/);
+  assert.match(why, /Matched entry: none\n +Attempt 1: no rule named: NO_MATCH \(sys_object_source NO_MATCH\)\n +Attempt 2: Hardware Rule by name on cmdb_ci_hardware: MULTI_MATCH/);
+  assert.match(why, /old1" — UPDATE[^\n]*\n +Identification: not reported/);
+
+  for (const [flag, separator] of [['--csv', ','], ['--tsv', '\t']]) {
+    const rows = (await mock.run(['cmdb', 'reconcile', attemptPath, flag])).stdout.trimEnd().split('\n');
+    assert.equal(rows[0], ['kind', 'item', 'class', 'operation', 'sys_id', 'identifier_entry', 'attempt', 'rule', 'attributes', 'hybrid_attributes', 'table', 'result', 'info', 'errors', 'held_back', 'dry_run'].join(separator));
+    // Two attempts, two related items, two attempts, an item with none reported, and the relation: nothing in the reply is left out.
+    assert.deepEqual(rows.slice(1).map(row => row.split(separator)[0]), ['item', 'item', 'related_item', 'related_item', 'item', 'item', 'item', 'relation'], flag);
+    assert.ok(rows[1].includes(`${separator}1${separator}Hardware Rule${separator}`) && rows[1].includes('SKIPPED') && rows[2].endsWith(['2', 'Hardware Rule', 'name', '', 'cmdb_ci_hardware', 'MATCHED', '', '', separator === ',' ? '"os,ram"' : 'os,ram', 'true'].join(separator)), rows.join('\n'));
+    assert.ok(rows[7].endsWith([WEB, ...Array(10).fill(''), 'true'].join(separator)), rows[7]);
+  }
+
+  // A match on the source's own key names no rule: what the reply says about it is the matched entry.
+  reply = { items: [{ ...reply.items[2], identificationAttempts: [{ info: 'sys_object_source MATCHED', attemptResult: 'MATCHED', identifierName: '', attributes: [], hybridEntryCiAttributes: [] }] }], relations: [] };
+  assert.match((await mock.run(['cmdb', 'reconcile', attemptPath, '--styled'])).stdout, /Matched entry: sys_object_source MATCHED\n/);
+
+  // A related item the engine refused fails the run, as an item or a relation does.
+  reply.items[0].relatedItems = [{ ...lookup, errorCount: 1, errors: [{ error: 'INVALID_INPUT_DATA', message: 'no serial' }] }];
+  const refusedRelated = await mock.run(['cmdb', 'reconcile', attemptPath]);
+  assert.deepEqual([refusedRelated.exit, refusedRelated.envelope.data.has_error, refusedRelated.envelope.data.errored_items.map(item => [item.kind, item.errors])], [1, true, [['related_item', ['INVALID_INPUT_DATA: no serial']]]]);
+  assert.match((await mock.run(['cmdb', 'reconcile', attemptPath, '--csv'])).stdout, /related_item,[^\n]*INVALID_INPUT_DATA: no serial/);
+
+  // identify is the same simulation under its own name: the same request and answer, both labelled, on a read-only profile too.
+  reply.items[0].relatedItems = [lookup];
+  reply.relations = [{ className: 'cmdb_rel_ci', operation: 'INSERT', inputIndices: [0] }];
+  const MODE = 'Identification only: the reply reports no reconciliation result, and nothing was written to the CMDB.';
+  const sentBefore = mock.writes().length;
+  const identified = await mock.run(['cmdb', 'identify', attemptPath, '--source', 'ServiceNow'], { profile: 'locked' });
+  const sent = mock.writes().slice(sentBefore);
+  assert.equal(identified.exit, 0, identified.stdout + identified.stderr);
+  assert.deepEqual([sent.map(req => req.pathname), sent[0].searchParams.get('sysparm_data_source'), sent[0].json()], [['/api/now/identifyreconcile/query'], 'ServiceNow', attemptPayload]);
+  const reconciled = await mock.run(['cmdb', 'reconcile', attemptPath, '--source', 'ServiceNow'], { profile: 'locked' });
+  assert.deepEqual(identified.envelope, reconciled.envelope, 'one path, so the two commands cannot drift apart');
+  assert.deepEqual([identified.envelope.data.mode, identified.envelope.data.relations.length], [MODE, 1]);
+  assert.match(identified.envelope.data.rerun, /cmdb reconcile \S+ --source ServiceNow --yes/);
+  for (const command of ['identify', 'reconcile']) {
+    const text = (await mock.run(['cmdb', command, attemptPath, '--styled'])).stdout;
+    assert.ok(text.includes(`Mode: ${MODE}`) && /Relations \(1\):/.test(text), text);
+  }
+  assert.equal(written.envelope.data.mode, 'Identification and reconciliation: the engine was asked to write.');
+  reply.items[0].maskedAttributes = ['os'];
+  assert.match((await mock.run(['cmdb', 'identify', attemptPath])).envelope.data.mode, /^Simulation: the engine reported the fields reconciliation would hold back/, 'the label follows the reply');
+  // It never writes: --yes, and --force that stands for it, are refused before any request with the command that does write.
+  for (const flag of ['--yes', '--force']) {
+    const sent = mock.requests.length;
+    const refused = await mock.run(['cmdb', 'identify', attemptPath, flag]);
+    assert.deepEqual([refused.exit, refused.envelope.code, mock.requests.length - sent], [2, 'usage_error', 0], flag);
+    assert.match(refused.envelope.hint, /jsn .*cmdb reconcile \S+ --yes/);
+  }
+  const help = [], write = process.stdout.write;
+  process.stdout.write = chunk => { help.push(String(chunk)); return true; };
+  try { await yargs(['cmdb', 'identify', '--help']).command(cmdbCmd(fn => fn)).parse(); } finally { process.stdout.write = write; }
+  assert.match(help.join(''), /--source /);
+  assert.doesNotMatch(help.join(''), /^ +--yes/m, 'help does not offer the option it refuses');
+  assert.equal(isMutationCommand({ _: ['cmdb', 'identify'] }), false);
+  for (const words of [['identify'], ['simulate'], ['identification', 'simulator'], ['which', 'ci', 'would', 'match']]) {
+    const [first] = (await mock.run(['find', ...words])).envelope.data.results;
+    assert.equal(first?.invocation, 'jsn cmdb identify <payload>', words.join(' '));
+  }
 });
 
 

@@ -368,13 +368,29 @@ claiming an unreadable count is zero. Failed strict reads remain errors.
 
 ## CI reconciliation preview
 
-`cmdb reconcile` without `--yes` posts to the engine's query endpoint, then compares
+`cmdb reconcile` declares `mutationWriteFlags`, so without `--yes` or `--force` it is a read
+to every guard and runs on a read-only profile. It posts to the engine's query endpoint, then compares
 the first 50 matched records field by field with bounded reads. A failed read is
 reported as unknown, never as "no rule" or "no recorded source", and does not fail
 the preview. A column ServiceNow omits because the user cannot read it is treated as
 unknown too, never as an empty value, so a rule without its columns is not read as
 whole-class or unfiltered and a source row without `discovery_source` is not "none
 recorded". Values are compared as stored text.
+
+`cmdb identify` is that same simulation as a command that cannot write: both run
+`runReconcile`, and `identify` refuses `--yes` and `--force` before any request. `mode`
+says what the answer covers. It reads "Identification only" unless the reply carries
+`maskedAttributes`: ServiceNow does not document whether `/query` evaluates reconciliation,
+so jsn says only what the reply reports. Both commands read a payload file on the host, so
+MCP refuses them.
+
+Each item carries `identifier_entry` (the reply's
+`identifierEntrySysId`, a `cmdb_identifier_entry` sys_id, or ServiceNow's own text
+"Unknown" when nothing matched) and `attempts`, the engine's `identificationAttempts`
+in its order. Related items carry both too, but ServiceNow documents only their class and
+position for this endpoint. What the reply leaves out is null, never an empty list. An
+error on a related item fails the run as an item's does. CSV and TSV print one row per
+attempt; an entry with none, and each relation, keeps one row.
 
 `held_back` comes only from the reply's `maskedAttributes`, which ServiceNow documents
 for the IdentificationEngine script API but not for REST. On the Brazil release the
