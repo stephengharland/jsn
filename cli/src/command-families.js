@@ -1172,9 +1172,10 @@ const deferredFamilies = {
   "discovery": {
     definition: {
       command: "discovery [subcommand]",
-      describe: "ITOM Discovery: runs and the devices each scanned, and the patterns, classifiers, port probes, functions and behaviors behind them (read-only)",
+      describe: "ITOM Discovery: runs and the devices each scanned, and the patterns, classifiers, port probes, functions and behaviors behind them; run a pattern",
     },
-    capabilities: { queryTable: argv => DISCOVERY_TABLES[argv._?.[1]] || "discovery_classy", mutationSubcommands: [] },
+    capabilities: { queryTable: argv => DISCOVERY_TABLES[argv._?.[1]] || "discovery_classy", mutationSubcommands: ["patterns test"], operations: { "patterns test": "create" },
+      executionSubcommands: ["patterns test"], mutationContextExemptSubcommands: ["patterns test"] },
     module: "./commands/discovery.js", exportName: "discoveryCmd",
   },
   "pawidgets": {
