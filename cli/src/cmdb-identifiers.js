@@ -32,6 +32,13 @@ function shapeEntry(row, applies) {
     condition: raw(row.condition) || null, allow_null: isTrue(row.allow_null_attribute), allow_fallback: isTrue(row.allow_fallback), exact_count: isTrue(row.exact_count_match), active: isTrue(row.active), sys_id: raw(row.sys_id) };
 }
 
+/** One rule as the walk holds it, from rows in the Table API's form. */
+export function shapeRule(row, entries, related) {
+  const applies = raw(row.applies_to);
+  return { class: applies, name: raw(row.name), sys_id: raw(row.sys_id), independent: isTrue(row.independent), active: isTrue(row.active),
+    entries: entries.map(entry => shapeEntry(entry, applies)).sort(byOrder), related: related.map(shapeRelated).sort(byOrder) };
+}
+
 const shapeRelated = row => ({ order: Number(raw(row.order)), table: raw(row.table), referenced_field: raw(row.referenced_field), attributes: list(row.attributes),
   condition: raw(row.condition) || null, allow_null: isTrue(row.allow_null_attribute), active: isTrue(row.active), sys_id: raw(row.sys_id) });
 
@@ -43,12 +50,8 @@ async function readRuleTables(sdk, classes, store) {
   const names = Object.keys(TABLES);
   const rows = Object.fromEntries((await boundedReads(names, async table => requireFields(table,
     await read(sdk, table, `${TABLES[table].by}IN${fresh.join(',')}`, TABLES[table].fields, MAX_ROWS), TABLES[table].fields))).map((found, i) => [names[i], found]));
-  const of = (table, id, shape) => rows[table].filter(row => raw(row.identifier) === id).map(shape).sort(byOrder);
-  for (const row of rows.cmdb_identifier) {
-    const id = raw(row.sys_id), applies = raw(row.applies_to);
-    store.rules.push({ class: applies, name: raw(row.name), sys_id: id, independent: isTrue(row.independent), active: isTrue(row.active),
-      entries: of('cmdb_identifier_entry', id, entry => shapeEntry(entry, applies)), related: of('cmdb_related_entry', id, shapeRelated) });
-  }
+  const of = (table, id) => rows[table].filter(row => raw(row.identifier) === id);
+  for (const row of rows.cmdb_identifier) store.rules.push(shapeRule(row, of('cmdb_identifier_entry', raw(row.sys_id)), of('cmdb_related_entry', raw(row.sys_id))));
   // A containment row with no parent row only names the top of a containment group, so it asks nothing of its class.
   const dependency = (kind, row, defined_on, parent) => {
     const type = raw(row['rel_type.name']), reverse = isTrue(row.is_reverse);
@@ -117,7 +120,8 @@ export async function showIdentifiers(sdk, name, options) {
   return readOrFail(() => walk(sdk, name.toLowerCase(), options));
 }
 
-async function walk(sdk, name, { all = false } = {}) {
+/** `planned` shows the answer as it would be with one class's rule replaced, or with no rule when its `rule` is null. */
+async function walk(sdk, name, { all = false, planned = null } = {}) {
   const store = { read: new Set(), rules: [], dependencies: [] }, nodes = new Map(), chains = new Map(), warnings = [];
   let level = [name], cut = false;
   for (let depth = 1; level.length; depth++) {
@@ -129,6 +133,7 @@ async function walk(sdk, name, { all = false } = {}) {
     }
     const readable = level.filter(key => chains.has(key));
     if (readable.length) await readRuleTables(sdk, unique(readable.flatMap(key => chains.get(key))), store);
+    if (planned) store.rules = [...store.rules.filter(rule => rule.class !== planned.class), ...(planned.rule ? [planned.rule] : [])];
     for (const key of readable) {
       const node = rulesInForce(chains.get(key), store);
       node.steps = !node.rule || node.rule.independent ? [] : chains.get(key).flatMap(defined => store.dependencies.filter(step => step.defined_on === defined)).map(step => ({ level: depth, class: key, ...step }));
@@ -224,7 +229,7 @@ function ruleLines(title, rule) {
     ...(rule.related.length ? ['  Related items (never used to identify the CI)', ...rule.related.map(relatedLine)] : [])];
 }
 
-export function formatIdentifiers(data) {
+export function formatIdentifiers(data, { planned = false } = {}) {
   const lines = [...data.explanation];
   if (data.rule) lines.push('', ...ruleLines(data.rule.inherited ? 'Rule, inherited' : 'Rule', data.rule));
   for (const rule of data.fallback_rules) lines.push('', ...ruleLines('Fallback rule', rule));
@@ -233,7 +238,7 @@ export function formatIdentifiers(data) {
   for (const rule of data.parent_fallback_rules) lines.push('', ...ruleLines('Fallback rule of a parent', rule));
   for (const rule of data.inactive_rules || []) lines.push('', ...ruleLines('Inactive rule', rule));
   const hidden = Object.entries(data.hidden).filter(([, count]) => count).map(([kind, count]) => `${count} ${kind === 'rules' ? 'rule(s)' : kind === 'entries' ? 'entry(ies)' : 'related entry(ies)'}`);
-  if (hidden.length) lines.push('', `Inactive and not shown: ${hidden.join(', ')}. Add --all to see them.`);
+  if (hidden.length) lines.push('', `Inactive and not shown: ${hidden.join(', ')}.${planned ? '' : ' Add --all to see them.'}`);
   if (data.warnings) lines.push('', ...data.warnings.map(warning => `Warning: ${warning}`));
   return lines.join('\n').replace(/^\n+/, '');
 }

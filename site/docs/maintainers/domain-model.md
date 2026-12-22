@@ -451,8 +451,42 @@ null when the property has no row this user can read, which is also how a releas
 IRE looks.
 
 Inactive rules and entries are counted in `hidden`, and `--all` lists them. A read that fails
-or omits a column fails the command; it is never shown as "no rule". Conditions are reported,
-not evaluated.
+or omits a column fails the command; it is never shown as "no rule".
+
+`cmdb identifiers export <class>` prints the rule a class owns as one JSON object: `class`,
+`rule`, `entries` and `related_entries`, with the platform's column names. A class that inherits
+its rule gets the inherited one written as a new rule of its own, without sys_ids. `plan <file>`
+compares an edited file with what is stored and only reads, so it works on a read-only profile.
+It lists every problem in one refusal, then shows each change in the order it has to be written,
+the selected scope and update set, and the rule the class would use afterwards. A row with a
+sys_id changes that row, and a row without one is added, unless the same row is stored already:
+that is refused, so a file applied twice does not add its rows twice. A column the file leaves out keeps its
+value. A stored row the file leaves out is kept and listed. With `--delete-missing` it is planned
+as a delete, but only for a list the file holds: a file with no `related_entries` deletes none.
+
+The checks cover the rows the file adds or changes: columns against `sys_dictionary`, conditions
+as encoded queries, the reference column a lookup or related table needs, tied priorities, and a
+dependent rule with no containment or hosting rule. A related entry may point at a class below
+the rule's own, as the shipped hardware rule does. One that points at any other CI class is a
+warning, because IRE never uses it. A file exported from one class and renamed to another is
+refused while an entry still names the first class. The platform also excludes some attributes
+from identification. That list is not readable, so only the write finds one. Containment and
+hosting rules are read for the checks and never written.
+
+`apply <file>` plans again from what is stored at that moment, then writes one row at a time and
+reads each back. The first refusal, difference or missing answer stops the rest and exits 1. A
+refused write is `failed`; one that got no clear answer is `unconfirmed`, because it may have been
+written. `not_tried` lists the rest and `restore` the commands that put the written rows back,
+last one first. A profile that turned off `operations.create`, `update` or `delete` gets no row
+written when the plan holds one of those, whichever operation the command itself counts as. A new rule is inserted inactive and switched on after its entries, so a failure
+part way leaves the class on the rule it had.
+
+`remove <class>` deletes the rule a class owns, then checks that no row of it is left. The
+platform deletes the entries with the rule. `--dry-run` shows the rule the class would fall back
+to, the classes that inherit this one or may fall back to it, and the dependent classes that name
+it as a parent. A rule that is not in force, because it is inactive or has no active entry, is
+reported as such: removing it changes no class. The answer keeps the whole rule under `removed`,
+and `apply` takes that saved answer to make it again. In a terminal the same file is printed.
 
 ## CI reconciliation rules
 
@@ -504,6 +538,26 @@ and so does `last_discovered`; anything else a source reported is overwritten, w
 rule covers it. The sample gives no value where a dynamic rule, a filter or a tie decides between
 different reports, and counts those CIs as `not_settled`. Reports of CIs deleted since stay in the
 table, so the count of reports for a source can be above the count of CIs.
+
+`cmdb reconciliation export <class>` prints the rules a class owns as one JSON object: `class`,
+`rules` (static), `dynamic_rules` and `refresh_rules`. Rules it inherits stay with the class that
+owns them. `plan`, `apply` and `remove` work as they do for identification rules, with the same
+answer for a write that stops part way. A refresh period is written as `7d`, `12h`, `1d 12h` or
+`0`. The platform calculates the `name` of all three kinds of rule, so a file never holds one.
+
+The checks add the platform's own rules: a source must be on the instance's discovery source
+list, an attribute can be in one dynamic rule of a class only, and a dynamic rule needs CMDB 360.
+jsn adds one of its own: two active rules may not rank one source for the same attribute and
+filter, because the rules would then not say which rank counts.
+
+Two platform rules would otherwise stop an apply part way. A new refresh rule is taken only while
+the application that owns the class's table is selected, Global included. And each save of a
+dynamic rule is refused while another dynamic rule's attributes hold the text of one of its names,
+so `os` clashes with `os_version`. The writes go in an order that avoids this, and a plan that no
+order gets through, such as two rules that swap an attribute, is refused with the two steps to take.
+
+A plan warns about inherited rules that lose, sources that tie, and how many classes extend this
+one and change with it. Writing a rule does not recompute any CI: the new order applies from the next update.
 
 ## Record metadata reader
 
