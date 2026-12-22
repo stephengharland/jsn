@@ -6,6 +6,17 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { prepareLinuxRemoteMidServer, installLinuxRemoteMidServer, inspectLinuxRemoteMidServer,
   startLinuxRemoteMidServer, stopLinuxRemoteMidServer, logsLinuxRemoteMidServer, removeLinuxRemoteMidServer } from '../src/midserver-linux-remote.js';
+import { buildMidZipUrl } from '../src/midserver-direct.js';
+import { buildMidRecipeUrl } from '../src/midserver-install.js';
+
+test('MID download names drop the glide- prefix of mid.version, as the instance download page does', () => {
+  const base = 'https://install.service-now.com/glide/distribution/builds/package/app-signed', build = 'brazil-08-25-2026__patch2-10-22-2026_11-03-2026_2245';
+  for (const version of [`glide-${build}`, build]) {
+    assert.equal(buildMidZipUrl(version, 'linux'), `${base}/mid/2026/11/03/mid.${build}.linux.x86-64.zip`);
+    assert.equal(buildMidZipUrl(version, 'win32'), `${base}/mid/2026/11/03/mid.${build}.windows.x86-64.zip`);
+    assert.equal(buildMidRecipeUrl(version), `${base}/mid-linux-container-recipe/2026/11/03/mid-linux-container-recipe.${build}.linux.x86-64.zip`);
+  }
+});
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-linux-remote-'));
