@@ -437,6 +437,40 @@ Inactive rules and entries are counted in `hidden`, and `--all` lists them. A re
 or omits a column fails the command; it is never shown as "no rule". Conditions are reported,
 not evaluated.
 
+## CI reconciliation rules
+
+`cmdb reconciliation show <class>` orders the sources that may update each attribute, from the
+active rules on the class and every class it extends. The order follows ServiceNow's
+documentation: a rule that names the attribute, then a rule for the whole class; within each,
+the nearest class; at the same class a dynamic rule, then static rules by priority. Dynamic
+rules count only while `glide.identification_engine.multisource_enabled` is not false.
+Attributes with the same order and refresh rules share a row, and the rules that lose are in
+`overridden` with the class whose rule beat them.
+
+Sources compete by priority inside one `level` only, and sources that share a priority share a
+`rank`. The next level is listed where every rule before it has a filter, because the filter is
+shown and not evaluated, or where the CMDB 360 property cannot be read, so a dynamic rule may be
+off. Staleness never moves a CI from one level to the next.
+
+A data refresh rule (`cmdb_datasource_staleness`) stores its duration as a date counted from
+1970-01-01. The one on the nearest class is used, and `refresh_rules` says why one has no effect.
+ServiceNow's documentation does not say whether a class inherits a parent's refresh rule, so a
+warning goes with one that is used that way. It does not settle one other case either: a dynamic
+rule that names an attribute on a parent class, against a static rule for the whole child class.
+There the rule that names the attribute is listed as the winner.
+
+`cmdb reconciliation data <ci>` holds that order against one CI. The source that set a value is
+the latest `cmdb_datasource_last_update` row for the attribute, and each source's own value comes
+from its `cmdb_multisource_data` row: the `json` column, then the `colN` columns that
+`cmdb_multisource_column_metadata` maps to attributes. ServiceNow does not document the shape of
+that JSON, so anything but an object that names an attribute of the CI is reported as not
+readable in full. `not_from_top_source` is true or false only where the rules settle it. It is
+null where no rule covers the attribute, and null with a note where the rules do not settle it: a
+filter, a dynamic rule, no recorded update or report from a source they allow, or a refresh rule
+with no recorded update to measure. With no recorded source, the reported values decide it. A
+value from a source that ranked first and has since gone stale is not flagged, because a refresh
+rule only opens the attribute to the next update.
+
 ## Record metadata reader
 
 An invocation-scoped SDK-bound reader of shared form layouts, table inheritance,

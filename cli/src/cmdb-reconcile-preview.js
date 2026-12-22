@@ -4,19 +4,19 @@
 import { AppError, CodeAPI } from './errors.js';
 
 export const MAX_PREVIEW_CIS = 50;
-const MAX_RULES = 500;
+export const MAX_RULES = 500;
 const MAX_SOURCES = 2000;
 const CHAIN = Array.from({ length: 12 }, (_, level) => 'super_class.'.repeat(level));
 const SYS_ID = /^[0-9a-f]{32}$/i;
 export const NAME = /^[a-z][a-z0-9_]*$/i;
 
-const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+export const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 export const raw = value => String((isObject(value) && Object.hasOwn(value, 'value') ? value.value : value) ?? '');
 const shown = value => (isObject(value) && value.display_value != null ? String(value.display_value) : raw(value));
 const sentText = value => (value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value ?? ''));
 export const unique = values => [...new Set(values)];
 // Rules cannot be created for system fields or for the engine's own discovery_source.
-const canHaveRule = field => !field.startsWith('sys_') && field !== 'discovery_source';
+export const canHaveRule = field => !field.startsWith('sys_') && field !== 'discovery_source';
 
 export async function read(sdk, table, query, fields, limit, display = 'false') {
   const rows = await sdk.listStrict(table, new URLSearchParams({
@@ -82,18 +82,20 @@ export function requireFields(table, rows, fields) {
   return rows;
 }
 
-async function readRules(sdk, classes) {
+export async function readRules(sdk, classes, extra = []) {
+  const fields = [...RULE_FIELDS, ...extra];
   const rows = requireFields('cmdb_reconciliation_definition',
-    await read(sdk, 'cmdb_reconciliation_definition', `active=true^applies_toIN${classes.join(',')}`, RULE_FIELDS, MAX_RULES),
-    RULE_FIELDS);
+    await read(sdk, 'cmdb_reconciliation_definition', `active=true^applies_toIN${classes.join(',')}`, fields, MAX_RULES),
+    fields);
   return rows.map(row => ({
+    ...Object.fromEntries(extra.map(field => [field, raw(row[field])])),
     sys_id: raw(row.sys_id), class: raw(row.applies_to), source: raw(row.discovery_source), priority: raw(row.priority), condition: raw(row.condition) || null,
     attributes: raw(row.attributes).split(',').map(name => name.trim()).filter(Boolean),
   }));
 }
 
-async function readSources(sdk, ids, attributes) {
-  const rows = await read(sdk, 'cmdb_datasource_last_update', `recordIN${ids.join(',')}^attributeIN${attributes.join(',')}^ORDERBYDESCupdated_on`, SOURCE_FIELDS, MAX_SOURCES);
+export async function readSources(sdk, ids, attributes = null) {
+  const rows = await read(sdk, 'cmdb_datasource_last_update', `recordIN${ids.join(',')}${attributes ? `^attributeIN${attributes.join(',')}` : ''}^ORDERBYDESCupdated_on`, SOURCE_FIELDS, MAX_SOURCES);
   // updated_on only adds a time; record, attribute and discovery_source decide the state.
   return requireFields('cmdb_datasource_last_update', rows, SOURCE_KEY_FIELDS);
 }
@@ -102,7 +104,7 @@ async function readSources(sdk, ids, attributes) {
 // is not evaluated, so where every rule at one level has a filter, the next level is listed too. Only sources ranked at the level
 // that applies may write the field; the engine holds back every other source, recorded source or not. So a value with no recorded
 // source is open to a lower-priority source only where that level ranks two or more: `ranked` is true, false, or null when a filter decides.
-function rulesFor(field, chain, rules) {
+export function rulesFor(field, chain, rules) {
   const found = [], several = level => new Set(level.map(rule => rule.source)).size > 1;
   let ranked = false;
   if (!canHaveRule(field)) return { found, ranked };
