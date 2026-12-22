@@ -114,6 +114,10 @@ const PA_TABLES = { indicators: "pa_indicators", sources: "pa_cubes", breakdowns
   indicatorbreakdowns: "pa_indicator_breakdowns", matrixexclusions: "pa_indicator_breakdown_excl", timeseriesexclusions: "pa_indicator_aggregate_excl", jobexclusions: "pa_job_indicator_breakdown_ex",
   manualelements: "pa_manual_breakdowns", elementfilters: "pa_filters" };
 
+// jsn discovery nouns and the table each reads.
+const DISCOVERY_TABLES = { classifiers: "discovery_classy", portprobes: "discovery_port_probe", patterns: "sa_pattern", prepost: "sa_pattern_prepost_script",
+  customops: "sa_custom_operation", customparsers: "sa_custom_parsing_strategy", functions: "discovery_function_def", behaviors: "discovery_behavior" };
+
 const deferredFamilies = {
 // Profile-backed families: identity and capability policy derive from
 // record-command-profiles.js; nothing restates their signature or aliases.
@@ -1164,6 +1168,14 @@ const deferredFamilies = {
       executionSubcommands: ["jobs run", "diagnostics run"],
     },
     module: "./commands/pa.js", exportName: "paCmd",
+  },
+  "discovery": {
+    definition: {
+      command: "discovery [subcommand]",
+      describe: "ITOM Discovery configuration: patterns, classifiers, port probes, functions and behaviors, and what each connects to (read-only)",
+    },
+    capabilities: { queryTable: argv => DISCOVERY_TABLES[argv._?.[1]] || "discovery_classy", mutationSubcommands: [] },
+    module: "./commands/discovery.js", exportName: "discoveryCmd",
   },
   "pawidgets": {
     definition: {
