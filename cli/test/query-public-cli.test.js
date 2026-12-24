@@ -90,6 +90,10 @@ try {
     ...[{}, { display_value: 'Task' }].map(parent => ({ name: 'malformed ancestor bulk refusal', parent, args: ['records', 'bulk', '--table', 'incident', '--query', 'name=fixture', '-f', 'active=false', '--execute', '--force', '--refresh-metadata'], rejected: true, zeroWrites: true })),
     { name: 'ambiguous dot-walk bulk refusal', args: ['records', 'bulk', '--table', 'incident', '--query', 'caller_id.nameINTERNAL.foo=x', '-f', 'active=false', '--execute', '--force'], rejected: true, zeroWrites: true },
     { name: 'valid terminal EQ deletion', args: ['records', 'delete-many', '--table', 'incident', '--query', 'name=fixture^EQ', '--yes', '--expect-count', '1', '--limit', '1', '--refresh-metadata'], rejected: false, zeroWrites: false, expectedWrites: 1 },
+    // ON and DYNAMIC are operators only where they follow the field; in a searched value they are text.
+    { name: 'searched capitals deletion', args: ['records', 'delete-many', '--table', 'incident', '--query', 'nameLIKECONFIG', '--yes', '--expect-count', '1', '--limit', '1'], rejected: false, zeroWrites: false, expectedWrites: 1 },
+    { name: 'searched capitals read', args: ['records', 'list', '--table', 'incident', '--query', 'short_descriptionLIKEDYNAMIC routing^nameINON_HOLD,OPEN^caller_id.nameCONTAINSfixture', '--no-count'], rejected: false, zeroWrites: true },
+    { name: 'CONTAINS on a reference deletion', args: ['records', 'delete-many', '--table', 'incident', '--query', 'caller_idCONTAINSfixture', '--yes', '--expect-count', '1', '--limit', '1'], rejected: true, zeroWrites: true, hint: 'caller_idLIKEfixture' },
     { name: 'valid terminal EQ read', parent: { value: '' }, args: ['records', 'list', '--table', 'incident', '--query', 'name=fixture^EQ', '--no-count', '--refresh-metadata'], rejected: false, zeroWrites: true },
 
     { name: 'operator typo read', args: ['records', 'list', '--table', 'incident', '--query', 'nameSTARTWITHfixture', '--no-count'], rejected: true, zeroWrites: true },
@@ -105,7 +109,7 @@ try {
     ...[['caller_idDYNAMIC.nameLIKEfixture', 'caller_id.nameLIKEfixture'], ['caller_idDYNAMICFixture user', 'sys_filter_option_dynamic'], [`caller_idIN_HIERARCHY_DYNAMIC${id('6')}`, 'sys_filter_option_dynamic']].map(([query, hint]) => ({
       name: `dynamic without an option read ${query}`, args: ['records', 'list', '--table', 'incident', '--query', query, '--no-count'], rejected: true, zeroWrites: true, local: true, recordFree: true, hint })),
     { name: 'dynamic without an option bulk mutation', args: ['records', 'bulk', '--table', 'incident', '--query', 'caller_idDYNAMIC.nameLIKEfixture', '-f', 'short_description=changed', '--execute', '--force'], rejected: true, zeroWrites: true, local: true, hint: 'caller_id.nameLIKEfixture' },
-    ...[`caller_idDYNAMIC${id('e')}`, `caller_idIN_HIERARCHY_DYNAMIC${id('6')}%40${id('e')}`, 'short_descriptionLIKEDYNAMIC routing'].map(query => ({
+    ...[`caller_idDYNAMIC${id('e')}`, `caller_idIN_HIERARCHY_DYNAMIC${id('6')}%40${id('e')}`].map(query => ({
       name: `dynamic option read ${query}`, args: ['records', 'list', '--table', 'incident', '--query', query, '--no-count'], rejected: false, zeroWrites: true })),
     { name: 'AND and or inside a searched value read', args: ['records', 'list', '--table', 'incident', '--query', 'short_descriptionLIKESalt AND pepper or vinegar', '--no-count'], rejected: false, zeroWrites: true },
     { name: 'or before a searched URL holding & read', args: ['records', 'list', '--table', 'incident', '--query', 'short_descriptionLIKEopen or edit nav_to.do?uri=x.do&name=abc', '--no-count'], rejected: false, zeroWrites: true },
@@ -206,6 +210,7 @@ try {
     assert.ok(item.recordReads > 0 && item.queryBytesPreserved, `${item.name}: read with the bytes unchanged`);
     assert.equal(item.queryValidation?.state, 'unsupported', item.name);
   }
+  assert.equal(observed.find(item => item.name === 'searched capitals read').queryValidation, null, 'a searched value raises no warning');
   assert.ok(observed.every(item => item.passed), 'Public CLI query-safety acceptance failed. See per-case observations.');
   const ambiguousQuery = 'caller_id.nameINTERNAL.foo=x';
   const ambiguous = await execute(process.execPath, [cli, '--profile', 'selected', 'records', 'list', '--table', 'incident', '--query', ambiguousQuery, '--no-count', '--json'], { cwd: directory, env, timeout: 20000 });

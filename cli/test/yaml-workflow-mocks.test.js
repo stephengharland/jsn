@@ -186,12 +186,15 @@ test('inbound-email-reply-notification scenario: config persistence, why evidenc
   assert.equal(why.envelope.data.coverage.active_only, false);
 
   // create --on saves a change condition byte for byte. ServiceNow rejects one with --event, and a row filter has no earlier version to compare.
-  for (const [element, internal_type, reference] of [['assigned_to', 'reference', 'sys_user'], ['assignment_group', 'reference', 'sys_user_group'], ['state', 'string', ''], ['priority', 'integer', '']]) {
-    mock.add('sys_dictionary', { sys_id: createHash('md5').update(element).digest('hex'), name: 'problem', element, internal_type, reference });
+  for (const [element, internal_type, reference, name = 'problem'] of [['assigned_to', 'reference', 'sys_user'], ['assignment_group', 'reference', 'sys_user_group'], ['state', 'string', ''], ['priority', 'integer', ''],
+    ['opened_at', 'glide_date_time', ''], ['sys_domain', 'domain_id', ''], ['name', 'string', '', 'sys_user']]) {
+    mock.add('sys_dictionary', { sys_id: createHash('md5').update(element).digest('hex'), name, element, internal_type, reference });
   }
   const create = (condition, trigger = ['--on', 'update']) => mock.run(['notifications', 'create', `${RUN} change`, '--table', 'problem', ...trigger, '--condition', condition,
     '--fields', 'assigned_to', '--subject', 'Changed', '--body', 'Changed', '--expect-scope', 'global', '--expect-update-set', 'Fixture Set']);
-  for (const condition of ['assigned_toISEMPTY^assignment_groupVALCHANGES^assignment_groupISNOTEMPTY^EQ', 'stateCHANGESFROMMINING_DATA^stateCHANGESTOON_HOLD^ORstateCHANGESTOERROR^EQ']) {
+  // ON, RELATIVE and DYNAMIC are operators only where they follow the field: a searched CONFIG or ON_HOLD is checked like any other value.
+  for (const condition of ['assigned_toISEMPTY^assignment_groupVALCHANGES^assignment_groupISNOTEMPTY^EQ', 'stateCHANGESFROMMINING_DATA^stateCHANGESTOON_HOLD^ORstateCHANGESTOERROR^EQ',
+    'stateINON_HOLD,OPEN^stateLIKECONFIG^ORstateNOT LIKEDYNAMICS^stateSTARTSWITHRELATIVE^stateCONTAINSvpn^assigned_to.nameCONTAINSabel^EQ']) {
     const saved = await create(condition);
     assert.equal(saved.exit, 0, saved.stdout + saved.stderr);
     assert.equal(mock.writes().at(-1).json().condition, condition);
@@ -213,11 +216,32 @@ test('inbound-email-reply-notification scenario: config persistence, why evidenc
   assert.equal(event.exit, 2, event.stdout);
   assert.match(event.envelope.error, /containing CHANGES .*--event.*--on insert,update/);
   assert.deepEqual(mock.requestsTo('GET', 'sysevent_register'), []);
-  const filtered = await mock.run(['records', 'delete-many', '--table', 'problem', '--query', 'priority=1^assignment_groupVALCHANGES', '--yes', '--expect-count', '1', '--limit', '1']);
-  assert.equal(filtered.exit, 2, filtered.stdout);
-  assert.match(filtered.envelope.error, /no recognised operator/);
+  // A term jsn cannot check is refused before the first count. IN_SESSION and IN_HIERARCHY_DYNAMIC are operators of their own, and CONTAINS on a reference compares the sys_id.
+  const option = createHash('md5').update('option').digest('hex');
+  for (const [query, reason] of [
+    ['priority=1^assignment_groupVALCHANGES', /no recognised operator/],
+    ['state!CONFIG', /no recognised operator/],
+    ...['opened_atONToday@javascript:gs.beginningOfToday()@javascript:gs.endOfToday()', 'opened_atONToday', 'opened_atNOTONToday', 'opened_atRELATIVEGE@dayofweek@ago@7', 'opened_atRELATIVEGE@dayofweek@ago@7stateIN1,2', `assigned_toDYNAMIC${option}`,
+      `assigned_toIN_HIERARCHY_DYNAMIC${option}@${option}`, `assigned_toNOT IN_HIERARCHY_DYNAMIC${option}@${option}`, 'stateIN_SESSION'].map(query => [query, /dynamic\/script syntax/]),
+    ['no_such_fieldLIKECONFIG', /"no_such_field" is not visible on problem/],
+    ['assigned_toCONTAINSabel', /"assigned_to" stores, usually a sys_id.*assigned_toLIKEabel/],
+    ['sys_domainCONTAINSglobal', /"sys_domain" stores/],
+    ['stateCONTAINS', /empty value for CONTAINS/],
+    ['assigned_to.name CONTAINS abel', /CONTAINS operand semantics are not fully verified/],
+    ['stateDOES NOT CONTAINService', /DOES NOT CONTAIN operand semantics are not fully verified/],
+    ['stateNOT CONTAINSvpn', /ServiceNow ignores.*stateNOT LIKEvpn/],
+    ['stateNOTCONTAINSvpn', /ServiceNow ignores.*stateNOT LIKEvpn/],
+  ]) {
+    const refused = await mock.run(['records', 'delete-many', '--table', 'problem', '--query', query, '--yes', '--expect-count', '1', '--limit', '1']);
+    assert.equal(refused.exit, 2, query + refused.stdout);
+    assert.match(`${refused.envelope.error} ${refused.envelope.hint}`, reason);
+  }
+  assert.deepEqual(mock.requestsTo('GET', '/api/now/stats/problem'), []);
   const read = await mock.run(['records', 'list', '--table', 'problem', '--query', 'priority=1&assignment_groupVALCHANGES', '--limit', '1']);
   assert.equal(read.exit, 0, read.stdout);
+  const contains = await mock.run(['records', 'list', '--table', 'problem', '--query', 'assigned_toCONTAINSabel', '--limit', '1']);
+  assert.equal(contains.exit, 0, contains.stdout);
+  assert.match(contains.envelope.data.query_validation.diagnostics[0].hint, /assigned_toLIKEabel/);
   assert.equal(mock.writes().length, writes);
   mock.add('sysevent_register', { sys_id: createHash('md5').update('problem.assigned').digest('hex'), event_name: 'problem.assigned', table: 'problem' });
   const ordinary = await create('priority=1', ['--event', 'problem.assigned']);

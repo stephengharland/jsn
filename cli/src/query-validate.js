@@ -173,7 +173,8 @@ export async function validateEncodedQuery({ sdk, table, query, identity = {}, r
         joined.set(term, join.corrected); join.joiners.forEach(item => joiners.add(item)); kept ||= join.left;
         continue;
       }
-      if (['SAMEAS', 'NSAMEAS', 'INSTANCEOF', 'BETWEEN'].includes(term.operator)) {
+      // CONTAINS with nothing after it matches every row, and a blank after it is searched for too.
+      if (['SAMEAS', 'NSAMEAS', 'INSTANCEOF', 'BETWEEN', 'DOES NOT CONTAIN'].includes(term.operator) || (term.operator === 'CONTAINS' && !/^\S/.test(term.value))) {
         state = worse(state, 'unsupported');
         diagnostics.push({ code: 'unsupported_operands', severity: 'warning', state: 'unsupported', term: term.raw,
           message: `${term.operator} operand semantics are not fully verified; the original query is unchanged.`,
@@ -200,7 +201,16 @@ export async function validateEncodedQuery({ sdk, table, query, identity = {}, r
           break;
         }
         term.inherited = definition.inherited;
-        if (hop === path.length - 1) break;
+        if (hop === path.length - 1) {
+          // LIKE searches the name a reference shows; CONTAINS compares what the field stores, so a name finds nothing.
+          if (term.operator === 'CONTAINS' && ['reference', 'domain_id'].includes(definition.type)) {
+            state = worse(state, 'unsupported');
+            diagnostics.push({ code: 'unsupported_operands', severity: 'warning', state: 'unsupported', term: term.raw, field: element,
+              message: `CONTAINS compares the value "${element}" stores, usually a sys_id, not the name it shows.`,
+              hint: `Use ${term.raw.replace('CONTAINS', 'LIKE')} to search the name it shows.` });
+          }
+          break;
+        }
         if (!definition.reference) {
           const complete = definition.type && definition.type !== 'unknown' && definition.type !== 'reference';
           state = complete ? 'invalid' : worse(state, 'incomplete');

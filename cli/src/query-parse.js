@@ -8,11 +8,11 @@
 // unsupported, never invalid — the platform may accept it.
 
 const SYMBOLIC = ['>=', '<=', '!=', '=', '>', '<'];
-const WORD = ['ISNOTEMPTY', 'INSTANCEOF', 'STARTSWITH', 'ENDSWITH',
+const WORD = ['ISNOTEMPTY', 'INSTANCEOF', 'STARTSWITH', 'ENDSWITH', 'DOES NOT CONTAIN', 'CONTAINS',
   'NOT LIKE', 'NOT IN', 'BETWEEN', 'NSAMEAS', 'SAMEAS', 'ISEMPTY', 'LIKE', 'IN'];
 const CANONICAL = new Set([...SYMBOLIC, ...WORD]);
 // Spellings the platform does not know: it drops the condition, so every row matches.
-const IGNORED = { NOTLIKE: 'NOT LIKE', NOTIN: 'NOT IN' };
+const IGNORED = { NOTLIKE: 'NOT LIKE', NOTIN: 'NOT IN', 'NOT CONTAINS': 'NOT LIKE', NOTCONTAINS: 'NOT LIKE' };
 // Compare a record with its version before the save, so only a condition saved on a record can use them.
 export const CHANGE_OPERATORS = Object.freeze(['VALCHANGES', 'CHANGESFROM', 'CHANGESTO']);
 const NO_VALUE = new Set(['ISEMPTY', 'ISNOTEMPTY', 'VALCHANGES']);
@@ -179,7 +179,6 @@ export function parseEncodedQuery(query, { changes = false } = {}) {
       continue;
     }
 
-    // Before the dynamic check: a capital value such as PRODUCTION holds ON.
     const found = findOperator(clause, changes);
     const change = CHANGE_OPERATORS.includes(found?.operator);
     if (IGNORED[found?.operator]) {
@@ -203,9 +202,12 @@ export function parseEncodedQuery(query, { changes = false } = {}) {
       continue;
     }
 
+    // A date operator, too, counts only where it follows the field: a searched value such as CONFIG or ON_HOLD holds ON.
+    // IN_SESSION and IN_HIERARCHY_DYNAMIC are operators of their own, not IN with a value, so a term with IN_ is tested whole.
+    const whole = !found || /^(?:NOT )?IN_[A-Z]/.test(clause.slice(found.index));
     if (/^(?:javascript|js):/i.test(clause) || /(?:javascript|js):/i.test(clause)
       || /^(?:RLQUERY|ENDRLQUERY|GROUPBY|HAVING)/.test(clause)
-      || /(?:NOTON|ON|RELATIVE[A-Z]*|DYNAMIC)/.test(change ? found.field : clause.split(/[=!<>]/, 1)[0])) {
+      || /(?:NOTON|ON|RELATIVE[A-Z]*|DYNAMIC)/.test(whole ? clause.split(/[=!<>]/, 1)[0] : found.field)) {
       terms.push({ kind: 'unsupported', raw: rawClause, connector, reason: 'dynamic_script' });
       diagnostics.push({ code: 'unsupported_dynamic_query', severity: 'warning', term: rawClause,
         message: 'This term uses platform dynamic/script syntax, which jsn does not evaluate.',
