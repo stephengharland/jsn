@@ -34,7 +34,7 @@ function fieldSuggestions(metadata, table, element) {
 
 // Conditions joined with &, AND or OR instead of ^ or ^OR: the platform reads everything after the operator as one value, so the rest never filters.
 // A URL, assignment or tag before the join (? / = < >), or a join that starts a searched value, is text the caller means to match.
-const joinPattern = extra => new RegExp(`(?:\\s*&+\\s*|\\s+((?i:and|or))\\s+)(?=(?:ORDERBY(?:DESC)?([a-z_][a-z0-9_]*)|([a-z_][a-z0-9_]*)(?:\\.[a-z0-9_]+)*(?:${[...CANONICAL_OPERATORS, 'NOTIN', 'NOTLIKE', 'NOTON', 'ON', 'RELATIVE', 'DYNAMIC', ...extra].join('|')})))`, 'g');
+const joinPattern = extra => new RegExp(`(?:\\s*&+\\s*|\\s+((?i:and|or))\\s+)(?=(?:ORDERBY(?:DESC)?([a-z_][a-z0-9_]*)|([a-z_][a-z0-9_]*)(?:\\.[a-z0-9_]+)*\\s*(?:${[...CANONICAL_OPERATORS, 'NOTIN', 'NOTLIKE', 'NOTON', 'ON', 'RELATIVE', 'DYNAMIC', ...extra].join('|')})))`, 'g');
 const JOIN = joinPattern([]), CHANGE_JOIN = joinPattern(CHANGE_OPERATORS);
 function conditionJoin(term, metadata, table, changes) {
   const value = term.value ?? '';
@@ -148,6 +148,8 @@ export async function validateEncodedQuery({ sdk, table, query, identity = {}, r
             term.field = name; term.path = [name]; term.operator = operator;
             term.value = suffix.slice(operator.length); term.kind = 'clause'; resolved = true; break;
           }
+          // A blank before CONTAINS is not a misspelling: ServiceNow skips it.
+          if (/^\s+(?:CONTAINS|DOES NOT CONTAIN)/.test(suffix)) break;
           // Only a visible field plus a close misspelling of an operator is
           // demonstrably invalid. Other platform syntax stays unverified.
           const token = suffix.match(/^[A-Z ]+/)?.[0] || '';
@@ -173,8 +175,8 @@ export async function validateEncodedQuery({ sdk, table, query, identity = {}, r
         joined.set(term, join.corrected); join.joiners.forEach(item => joiners.add(item)); kept ||= join.left;
         continue;
       }
-      // CONTAINS with nothing after it matches every row, and a blank after it is searched for too.
-      if (['SAMEAS', 'NSAMEAS', 'INSTANCEOF', 'BETWEEN', 'DOES NOT CONTAIN'].includes(term.operator) || (term.operator === 'CONTAINS' && !/^\S/.test(term.value))) {
+      // CONTAINS with nothing after it matches every row.
+      if (['SAMEAS', 'NSAMEAS', 'INSTANCEOF', 'BETWEEN', 'DOES NOT CONTAIN'].includes(term.operator) || (term.operator === 'CONTAINS' && !term.value.trim())) {
         state = worse(state, 'unsupported');
         diagnostics.push({ code: 'unsupported_operands', severity: 'warning', state: 'unsupported', term: term.raw,
           message: `${term.operator} operand semantics are not fully verified; the original query is unchanged.`,
@@ -203,11 +205,13 @@ export async function validateEncodedQuery({ sdk, table, query, identity = {}, r
         term.inherited = definition.inherited;
         if (hop === path.length - 1) {
           // LIKE searches the name a reference shows; CONTAINS compares what the field stores, so a name finds nothing.
-          if (term.operator === 'CONTAINS' && ['reference', 'domain_id'].includes(definition.type)) {
+          const stored = ['reference', 'domain_id'].includes(definition.type);
+          if (term.operator === 'CONTAINS' && (stored || /^\s/.test(term.value))) {
+            const spelt = operator => term.raw.replace(/\s*CONTAINS\s*(?:(["'])([^"']*)\1$)?/, `${operator}$2`);
             state = worse(state, 'unsupported');
             diagnostics.push({ code: 'unsupported_operands', severity: 'warning', state: 'unsupported', term: term.raw, field: element,
-              message: `CONTAINS compares the value "${element}" stores, usually a sys_id, not the name it shows.`,
-              hint: `Use ${term.raw.replace('CONTAINS', 'LIKE')} to search the name it shows.` });
+              message: stored ? `CONTAINS compares the value "${element}" stores, usually a sys_id, not the name it shows.` : 'ServiceNow searches for everything after CONTAINS, blanks and quotes too.',
+              hint: stored ? `Use ${spelt('LIKE')} to search the name it shows, or ${spelt('=')} to match the whole stored value.` : `Use ${spelt('CONTAINS')}.` });
           }
           break;
         }

@@ -185,7 +185,7 @@ export function parseEncodedQuery(query, { changes = false } = {}) {
       terms.push({ kind: 'invalid', raw: rawClause, connector, code: 'invalid_operator', field: found.field.trim(), operator: found.operator });
       diagnostics.push({ code: 'invalid_operator', severity: 'error', term: rawClause, field: found.field.trim(),
         message: `"${rawClause}" uses ${found.operator}, which ServiceNow ignores, so the condition would match every row.`,
-        hint: `Use ${IGNORED[found.operator]}, with a space: ${connector}${clause.slice(0, found.index)}${IGNORED[found.operator]}${clause.slice(found.index + found.operator.length)}.` });
+        hint: `Use ${IGNORED[found.operator]}, with a space: ${connector}${found.field.trim()}${IGNORED[found.operator]}${clause.slice(found.index + found.operator.length).trimStart()}.` });
       continue;
     }
 
