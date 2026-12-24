@@ -207,6 +207,7 @@ test('inbound-email-reply-notification scenario: config persistence, why evidenc
     ['stateCHANGES', /such as VALCHANGES, CHANGESFROM, CHANGESTO/],
     ['state CHANGESTO 6 AND priority = 1', /"state " is not a valid field path/],
     ['priority=1&assignment_groupVALCHANGES', /joins conditions with &/],
+    ["priority=1 AND state CHANGESTO '6'", /joins conditions with AND.*: priority=1\^stateCHANGESTO6\./],
   ]) {
     const refused = await create(condition);
     assert.equal(refused.exit, 2, condition + refused.stdout);
@@ -230,15 +231,16 @@ test('inbound-email-reply-notification scenario: config persistence, why evidenc
     ['sys_domainCONTAINSglobal', /"sys_domain" stores.*sys_domain=global/],
     ['stateCONTAINS', /empty value for CONTAINS/],
     ['stateCONTAINS ', /CONTAINS operand semantics are not fully verified/],
-    ['stateCONTAINS vpn', /everything after CONTAINS, blanks and quotes too.*Use stateCONTAINSvpn\./],
-    ['state CONTAINS Okafor', /everything after CONTAINS.*Use stateCONTAINSOkafor\./],
-    ["assigned_to.name CONTAINS 'abel'", /everything after CONTAINS.*Use assigned_to\.nameCONTAINSabel\./],
-    ['priority=1 AND stateCONTAINSvpn', /joins conditions with AND/],
+    ['priority=1^NQ stateCONTAINS vpn', /everything after CONTAINS, blanks and quotes too.*Use NQ stateCONTAINSvpn\./],
+    ["state CONTAINS 'Okafor' ^priority=1", /everything after CONTAINS.*Use stateCONTAINSOkafor\./],
+    [`assigned_to.name CONTAINS "can't log in"`, /everything after CONTAINS.*Use assigned_to\.nameCONTAINScan't log in\./],
+    ["priority=1 OR state CONTAINS 'vpn'", /joins conditions with OR.*: priority=1\^ORstateCONTAINSvpn\./],
+    ["priority=1 AND state IN 'a','b'", /joins conditions with AND.*: priority=1\^stateIN'a','b'\./],
     ['stateNOT LIKEopen AND opened_at RELATIVEGT@dayofweek@ago@30', /joins conditions with AND/],
     ['stateDOES NOT CONTAINService', /DOES NOT CONTAIN operand semantics are not fully verified/],
     ['stateNOT CONTAINSvpn', /ServiceNow ignores.*stateNOT LIKEvpn/],
     ['stateNOTCONTAINSvpn', /ServiceNow ignores.*stateNOT LIKEvpn/],
-    ['assigned_to.name NOT CONTAINS abel', /ServiceNow ignores.*assigned_to\.nameNOT LIKEabel/],
+    ["assigned_to.name NOT CONTAINS 'abel'", /ServiceNow ignores.*assigned_to\.nameNOT LIKEabel\./],
   ]) {
     const refused = await mock.run(['records', 'delete-many', '--table', 'problem', '--query', query, '--yes', '--expect-count', '1', '--limit', '1']);
     assert.equal(refused.exit, 2, query + refused.stdout);

@@ -185,7 +185,7 @@ export function parseEncodedQuery(query, { changes = false } = {}) {
       terms.push({ kind: 'invalid', raw: rawClause, connector, code: 'invalid_operator', field: found.field.trim(), operator: found.operator });
       diagnostics.push({ code: 'invalid_operator', severity: 'error', term: rawClause, field: found.field.trim(),
         message: `"${rawClause}" uses ${found.operator}, which ServiceNow ignores, so the condition would match every row.`,
-        hint: `Use ${IGNORED[found.operator]}, with a space: ${connector}${found.field.trim()}${IGNORED[found.operator]}${clause.slice(found.index + found.operator.length).trimStart()}.` });
+        hint: `Use ${IGNORED[found.operator]}, with a space: ${connector}${respell(found.field + IGNORED[found.operator] + clause.slice(found.index + found.operator.length))}.` });
       continue;
     }
 
@@ -279,4 +279,7 @@ export function parseEncodedQuery(query, { changes = false } = {}) {
 }
 
 export const CANONICAL_OPERATORS = Object.freeze([...CANONICAL]);
+// ServiceNow searches for a blank typed after an operator, and for quotes round a value, so a query named in a hint has neither.
+const TYPED = new RegExp(`((?:^|\\^)(?:OR|NQ)?\\s*[a-z_][a-z0-9_.]*)\\s*(${[...CANONICAL_OPERATORS, ...CHANGE_OPERATORS].join('|')})\\s*(?:(["'])((?:(?!\\3).)*)\\3\\s*(?=\\^|$))?`, 'g');
+export const respell = query => query.replace(TYPED, '$1$2$4');
 export { raw as rawFieldValue };

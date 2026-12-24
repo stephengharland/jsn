@@ -2,7 +2,7 @@
 // A verdict reports what was actually established. "Could not tell" is never
 // rendered as "invalid" or "absent"; reads may proceed, writes never do.
 
-import { parseEncodedQuery, CANONICAL_OPERATORS, CHANGE_OPERATORS, operatorSuggestions } from './query-parse.js';
+import { parseEncodedQuery, CANONICAL_OPERATORS, CHANGE_OPERATORS, operatorSuggestions, respell } from './query-parse.js';
 import { readTableMetadata, resolveField, QUERY_METADATA_LIMITS } from './query-metadata.js';
 import { createQueryMetadataCache, DEFAULT_TTL_MS } from './query-cache.js';
 import { errUsageHint } from './errors.js';
@@ -47,7 +47,7 @@ function conditionJoin(term, metadata, table, changes) {
     const name = sorted || filtered; if (!(word ? words : amp) || !resolveField(metadata, table, name)) { left ||= Boolean(word); return found; }
     field ||= name; joiners.push(word?.toUpperCase() || '&'); return /^or$/i.test(word) && !sorted ? '^OR' : '^';
   });
-  return field ? { field, joiners, corrected, left } : null;
+  return field ? { field, joiners, corrected: respell(corrected), left } : null;
 }
 
 // The whole query with each joined clause corrected: a clause on its own would widen what it was narrowing.
@@ -207,7 +207,7 @@ export async function validateEncodedQuery({ sdk, table, query, identity = {}, r
           // LIKE searches the name a reference shows; CONTAINS compares what the field stores, so a name finds nothing.
           const stored = ['reference', 'domain_id'].includes(definition.type);
           if (term.operator === 'CONTAINS' && (stored || /^\s/.test(term.value))) {
-            const spelt = operator => term.raw.replace(/\s*CONTAINS\s*(?:(["'])([^"']*)\1$)?/, `${operator}$2`);
+            const spelt = operator => respell(term.raw).replace('CONTAINS', operator);
             state = worse(state, 'unsupported');
             diagnostics.push({ code: 'unsupported_operands', severity: 'warning', state: 'unsupported', term: term.raw, field: element,
               message: stored ? `CONTAINS compares the value "${element}" stores, usually a sys_id, not the name it shows.` : 'ServiceNow searches for everything after CONTAINS, blanks and quotes too.',
